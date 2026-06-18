@@ -21,6 +21,11 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.distributions import Categorical
 import vizdoom as vzd
+import wandb
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 warnings.filterwarnings('ignore')
 
@@ -32,6 +37,7 @@ VIDEO_FPS = max(1, round(35 / FRAME_SKIP))
 MAX_REC_FRAMES = 4000
 EVAL_REC_FRAMES = 8000
 
+WANDB_PROJECT = "ViZDoom-marl-ippo"
 TRAIN_SCREEN_RES = vzd.ScreenResolution.RES_640X480
 EVAL_SCREEN_RES = vzd.ScreenResolution.RES_1280X720
 
@@ -668,6 +674,75 @@ def _spawn_worker(ctx, **kw):
     p.start()
     return p
 
+def track_episode(wandb_run, rank, ep, info_run):
+    if wandb_run is None:
+        return
+
+    payload = {
+        "episode": ep,
+        **{
+            f"agent_{rank}_{k}": v
+            for k, v in info_run.items()
+        }
+    }
+    wandb_run.log(payload)
+
+
+def track_train(wandb_run, step, train_info):
+    if wandb_run is None:
+        return
+
+    payload = {
+        "train_step": step,
+        **{
+            f"train/{k}": v
+            for k, v in train_info.items()
+        }
+    }
+    wandb_run.log(payload)
+
+
+def _init_wandb(cfg):
+    if cfg.wandb_run_name is None:
+        return
+    try:
+        import os
+
+        api_key = os.getenv("WANDB_API_KEY")
+        if api_key:
+            wandb.login(key=api_key)
+        else:
+            print("WANDB_API_KEY not found in .env, trying default auth")
+            return None
+
+        run = wandb.init(
+            project=WANDB_PROJECT,
+            name=cfg.wandb_run_name,
+            save_code=True,
+        )
+        print(f"W&B run: {wandb.run.url}")
+        
+        wandb.define_metric("episode")
+        wandb.define_metric("agent_*", step_metric="episode")
+
+        wandb.define_metric("train_step")
+        wandb.define_metric("train/*", step_metric="train_step")
+        
+        return run
+    except ImportError:
+        print("wandb not installed, logging disabled")
+
+
+def _log_wandb_artifact(wandb_run, path: str, name: str, artifact_type: str):
+    if wandb_run is None:
+        return
+
+    artifact = wandb.Artifact(name, type=artifact_type)
+    artifact.add_file(str(path))
+    wandb_run.log_artifact(artifact)
+
+
+
 
 def train(cfg):
     save_dir = Path(cfg.save_dir)
@@ -1023,6 +1098,7 @@ def build_argparser():
                    help='Skip training and only run evaluation on --resume.')
     p.add_argument('--skip_eval', action='store_true')
     p.add_argument('--eval_episodes', type=int, default=3)
+    p.add_argument('--wandb_run_name', type=str, default=None)
     return p
 
 
