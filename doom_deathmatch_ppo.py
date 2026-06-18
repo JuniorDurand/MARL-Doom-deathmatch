@@ -914,6 +914,7 @@ def train(cfg):
                 if learner.updates % cfg.snapshot_every == 0:
                     snap_path = snapshot_dir / f'snapshot_{snapshot_idx:04d}.pt'
                     learner.publish(str(snap_path))
+                    _log_wandb_artifact(run, str(snap_path), f'snapshot_{snapshot_idx:04d}.pt', "snapshot")
                     snapshot_idx += 1
                     snaps = sorted(glob.glob(str(snapshot_dir / 'snapshot_*.pt')))
                     while len(snaps) > cfg.max_snapshots:
@@ -931,6 +932,7 @@ def train(cfg):
         stop_event.set()
         learner.save(str(save_dir / 'checkpoint_final.pt'))
         learner.publish(model_path)
+        _log_wandb_artifact(run, str(save_dir / 'checkpoint_final.pt'), "checkpoint_final", "model")
         time.sleep(1.0)
         for p in procs:
             if p.is_alive():
