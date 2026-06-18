@@ -80,7 +80,9 @@ pip install --no-cache-dir \
     "opencv-python-headless>=4.10" \
     "numpy<2.1" \
     "imageio>=2.34" \
-    "imageio-ffmpeg>=0.5"
+    "imageio-ffmpeg>=0.5" \
+    "wandb>=0.27,<0.28" \
+    "python-dotenv>=0.9,<0.10"
 
 # ----------------------------------------------------------------------------
 log "Smoke test: CUDA + PyTorch"
