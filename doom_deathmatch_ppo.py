@@ -893,6 +893,8 @@ def train(cfg):
                 recent_ent.append(stats['entropy'])
                 learner.publish(model_path)
 
+                track_train(run, step=learner.updates, train_info=stats)
+
                 if learner.updates % cfg.log_every == 0:
                     elapsed = time.time() - t_start
                     sps = total_steps / max(elapsed, 1e-6)
