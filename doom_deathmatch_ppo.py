@@ -328,7 +328,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                  model_path, snapshot_dir, video_dir, seed,
                  rollout_q, video_q, stop_event,
                  rollout_length, contribute, league_prob, refresh_every,
-                 reward_kwargs, ready_event=None):
+                 reward_kwargs, ready_event=None, wandb_run = None):
     random.seed(seed + rank * 1000)
     np.random.seed(seed + rank * 1000)
     torch.manual_seed(seed + rank * 1000)
@@ -372,6 +372,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
     using_league = False
     step = 0
     ep_reward = 0.0
+    chosen = None
 
     obs_buf = np.zeros((rollout_length, FRAME_STACK, *OBS_RES), dtype=np.uint8)
     act_buf = np.zeros(rollout_length, dtype=np.int64)
@@ -381,6 +382,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
     val_buf = np.zeros(rollout_length, dtype=np.float32)
     h_init = h.squeeze(0).detach().cpu().numpy().copy()
     rollout_step = 0
+    ep_count = 0
 
     try:
         while not stop_event.is_set():
@@ -443,8 +445,21 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
             ep_reward += reward
 
             if done:
+                ep_count += 1
                 frags = info.get('frags', 0.0)
                 frames = env.stop_recording()
+
+                chosen_id = -1 if chosen is None else int(chosen.split("_")[-1].split(".")[0])
+                ep_info = {
+                    "reward": ep_reward,
+                    "using_league": int(using_league),
+                    "contribute": int(contribute),
+                    "league_snapshot": int(chosen_id),
+                    **info
+                }
+
+                track_episode(wandb_run, rank, ep_count, ep_info)
+
                 if frags > best_frags and frames:
                     best_frags = frags
                     if video_q is not None:
@@ -452,7 +467,6 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                             video_q.put_nowait((rank, video_path, frames, float(frags), float(ep_reward)))
                         except queue.Full:
                             pass
-                ep_reward = 0.0
                 if league_prob > 0.0 and random.random() < league_prob:
                     chosen = _pick_snapshot(snapshot_dir)
                     if chosen is not None:
@@ -463,7 +477,9 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                         reload_latest()
                 else:
                     using_league = False
+                    chosen=None
                     reload_latest()
+                ep_reward = 0.0
                 rollout_step = 0
                 h_init = np.zeros_like(h_init)
                 env.start_recording()
@@ -812,7 +828,7 @@ def train(cfg):
             rollout_q=rollout_q, video_q=video_q, stop_event=stop_event,
             rollout_length=cfg.rollout_length, contribute=contribute,
             league_prob=league_prob, refresh_every=cfg.refresh_every,
-            reward_kwargs=reward_kwargs, ready_event=rev,
+            reward_kwargs=reward_kwargs, ready_event=rev, wandb_run = run
         )
         procs.append(p)
         role = 'CONTRIB' if contribute else f'LEAGUE(p={league_prob:.2f})'
