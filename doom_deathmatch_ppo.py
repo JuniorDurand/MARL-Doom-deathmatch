@@ -771,6 +771,8 @@ def train(cfg):
 
     _kill_stale()
 
+    run = _init_wandb(cfg)
+
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f'torch={torch.__version__} device={device}')
     if device.type == 'cuda':
