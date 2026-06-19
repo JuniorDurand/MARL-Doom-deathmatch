@@ -458,7 +458,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                     **info
                 }
 
-                track_episode(wandb_run, rank, ep_count, ep_info)
+                track_train_episode(wandb_run, rank, ep_count, ep_info)
 
                 if frags > best_frags and frames:
                     best_frags = frags
@@ -692,14 +692,27 @@ def _spawn_worker(ctx, **kw):
     p.start()
     return p
 
-def track_episode(wandb_run, rank, ep, info_run):
+def track_train_episode(wandb_run, rank, ep, info_run):
     if wandb_run is None:
         return
 
     payload = {
-        "episode": ep,
+        "train_episode": ep,
         **{
-            f"agent_{rank}_{k}": v
+            f"train_agent_{rank}_{k}": v
+            for k, v in info_run.items()
+        }
+    }
+    wandb_run.log(payload)
+
+def track_eval_episode(wandb_run, rank, ep, info_run):
+    if wandb_run is None:
+        return
+
+    payload = {
+        "eval_episode": ep,
+        **{
+            f"eval_agent_{rank}_{k}": v
             for k, v in info_run.items()
         }
     }
@@ -747,8 +760,11 @@ def _init_wandb(cfg):
         )
         print(f"W&B run: {wandb.run.url}")
         
-        wandb.define_metric("episode")
-        wandb.define_metric("agent_*", step_metric="episode")
+        wandb.define_metric("train_episode")
+        wandb.define_metric("train_agent_*", step_metric="train_episode")
+
+        wandb.define_metric("eval_episode")
+        wandb.define_metric("eval_agent_*", step_metric="eval_episode")
 
         wandb.define_metric("train_step")
         wandb.define_metric("train/*", step_metric="train_step")
@@ -998,8 +1014,9 @@ def eval_worker(rank, n_players, port, scenario, episode_minutes,
                 ep_reward += reward
             frags = float(info.get('frags', 0.0))
             frames = env.stop_recording()
-            if frags > best_per_agent and frames:
-                best_per_agent = frags
+            info["reward"] = ep_reward
+            track_eval_episode(wandb_run, rank, ep, info)
+            if frames:
                 path = os.path.join(video_dir, f'eval_agent{rank}_ep{ep}_frags{int(frags)}.mp4')
                 if video_q is not None:
                     try:
