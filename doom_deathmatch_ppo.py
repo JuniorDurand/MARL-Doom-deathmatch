@@ -525,7 +525,7 @@ def _save_video(frames, path, fps=VIDEO_FPS):
         return False
 
 
-def video_writer_proc(video_q, stop_event):
+def video_writer_proc(video_q, stop_event, run=None, prefix = "train"):
     while not stop_event.is_set():
         try:
             rank, path, frames, frags, ep_reward = video_q.get(timeout=1.0)
@@ -535,6 +535,8 @@ def video_writer_proc(video_q, stop_event):
         if ok:
             print(f'[video] agent{rank} frags={frags:.0f} reward={ep_reward:.2f} -> {os.path.basename(path)}',
                   flush=True)
+            save_gameplay(run, rank, path, prefix)
+            
 
 
 class PPOLearner:
@@ -703,6 +705,13 @@ def track_episode(wandb_run, rank, ep, info_run):
     }
     wandb_run.log(payload)
 
+def save_gameplay(wandb_run, rank, path, prefix="train"):
+    if wandb_run is None:
+        return
+    
+    filename = os.path.basename(path)
+    ep = int(filename.split("_ep")[1].split("_")[0]) if "_ep" in filename else 0
+    wandb_run.log({f"{prefix}_episode": ep, f"{prefix}_gameplay_agent_{rank}": wandb.Video(path, caption=filename)})
 
 def track_train(wandb_run, step, train_info):
     if wandb_run is None:
@@ -759,8 +768,7 @@ def _log_wandb_artifact(wandb_run, path: str, name: str, artifact_type: str):
 
 
 
-
-def train(cfg):
+def train(cfg, run = None):
     save_dir = Path(cfg.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     snapshot_dir = save_dir / 'snapshots'
@@ -770,8 +778,6 @@ def train(cfg):
     model_path = str(save_dir / 'policy_latest.pt')
 
     _kill_stale()
-
-    run = _init_wandb(cfg)
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f'torch={torch.__version__} device={device}')
@@ -808,7 +814,7 @@ def train(cfg):
     }
 
     video_proc = ctx.Process(target=video_writer_proc,
-                             args=(video_q, stop_event), daemon=True)
+                             args=(video_q, stop_event, run, "train"), daemon=True)
     video_proc.start()
 
     n_players = cfg.n_players
@@ -939,9 +945,9 @@ def train(cfg):
                 p.terminate()
         for p in procs:
             p.join(timeout=5)
-        if video_proc.is_alive():
-            video_proc.terminate()
-        video_proc.join(timeout=5)
+        # if video_proc.is_alive():
+        #     video_proc.terminate()
+        video_proc.join(timeout=30)
         print('Training shutdown complete.')
 
     return model_path
@@ -949,7 +955,7 @@ def train(cfg):
 
 def eval_worker(rank, n_players, port, scenario, episode_minutes,
                 model_path, video_dir, seed, n_episodes,
-                video_q, stop_event, ready_event=None):
+                video_q, stop_event, ready_event=None, wandb_run = None):
     random.seed(seed + rank * 7919)
     np.random.seed(seed + rank * 7919)
     torch.manual_seed(seed + rank * 7919)
@@ -1001,13 +1007,14 @@ def eval_worker(rank, n_players, port, scenario, episode_minutes,
                     except queue.Full:
                         pass
             print(f'[eval {rank}] ep {ep} frags={frags:.0f} reward={ep_reward:.2f}', flush=True)
+            time.sleep(0.2)
     except Exception as exc:
         print(f'[eval {rank}] stopped: {exc}', flush=True)
     finally:
         env.close()
 
 
-def evaluate(cfg, model_path):
+def evaluate(cfg, model_path, run = None):
     print('\n========== EVALUATION PASS (1280x720) ==========')
     save_dir = Path(cfg.save_dir)
     eval_video_dir = save_dir / 'eval_videos'
@@ -1020,7 +1027,7 @@ def evaluate(cfg, model_path):
     stop_event = ctx.Event()
 
     video_proc = ctx.Process(target=video_writer_proc,
-                             args=(video_q, stop_event), daemon=True)
+                             args=(video_q, stop_event, run, "eval"), daemon=True)
     video_proc.start()
 
     n_players = cfg.n_players
@@ -1034,7 +1041,7 @@ def evaluate(cfg, model_path):
                 scenario=cfg.scenario, episode_minutes=cfg.eval_episode_minutes,
                 model_path=model_path, video_dir=str(eval_video_dir),
                 seed=cfg.seed + 12345, n_episodes=cfg.eval_episodes,
-                video_q=video_q, stop_event=stop_event, ready_event=rev,
+                video_q=video_q, stop_event=stop_event, ready_event=rev, wandb_run = run
             ),
             daemon=True,
         )
@@ -1050,9 +1057,9 @@ def evaluate(cfg, model_path):
 
     time.sleep(2.0)
     stop_event.set()
-    if video_proc.is_alive():
-        video_proc.terminate()
-    video_proc.join(timeout=5)
+    # if video_proc.is_alive():
+    #     video_proc.terminate()
+    video_proc.join(timeout=30)
     print('========== EVALUATION COMPLETE ==========\n')
 
 
@@ -1133,12 +1140,14 @@ def main():
     save_dir.mkdir(parents=True, exist_ok=True)
     model_path = str(save_dir / 'policy_latest.pt')
 
+    run = _init_wandb(cfg)
+
     if not cfg.skip_train:
-        model_path = train(cfg)
+        model_path = train(cfg, run=run)
 
     if not cfg.skip_eval:
         eval_source = model_path if os.path.isfile(model_path) else (cfg.resume or model_path)
-        evaluate(cfg, eval_source)
+        evaluate(cfg, eval_source, run=run)
 
     bundle = bundle_results(cfg.save_dir)
     print(f'\nBundle written: {bundle}')
