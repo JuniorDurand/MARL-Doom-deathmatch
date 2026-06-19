@@ -758,6 +758,7 @@ def _init_wandb(cfg):
             project=WANDB_PROJECT,
             name=cfg.wandb_run_name,
             save_code=True,
+            config=cfg,
         )
         print(f"W&B run: {wandb.run.url}")
         
