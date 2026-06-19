@@ -1169,6 +1169,10 @@ def main():
     bundle = bundle_results(cfg.save_dir)
     print(f'\nBundle written: {bundle}')
 
+    # kill ViZDoom orphan process 
+    time.sleep(0.5)
+    _kill_stale()
+
 
 if __name__ == '__main__':
     main()
