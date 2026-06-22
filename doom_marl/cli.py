@@ -12,16 +12,6 @@ from .wandb_logging import _init_wandb
 
 load_dotenv()
 
-"""
-TODO
-Trocar o nome da run do wandb para algo mais identificável, tipo "doom_marl_run_no_league"
-Botar o arg de league_prob como 0.0 para rodar sem league, e talvez um "league_only" que desliga os contribs e deixa só os league workers.
-
-> python run.py --league_prob 0.0 --n_contributors 8 --wandb_run_name "doom_marl_run_no_league"
-
-TODO
-Analisar como a mudança da matriz de acões impacta no problema. E outras formas de decode de acões, tipo usar o esquema de botões do vizdoom (que é mais esparso mas talvez mais fácil de aprender).
-"""
 
 __all__ = ['build_argparser', 'parse_config', 'main']
 
