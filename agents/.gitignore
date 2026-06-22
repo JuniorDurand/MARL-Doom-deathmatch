@@ -1,0 +1,5 @@
+# Keep checkpoints out of git; the folder itself is tracked.
+*.pt
+*.pth
+!.gitignore
+!README.md

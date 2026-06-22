@@ -1,0 +1,72 @@
+# Default configuration for the MARL ViZDoom deathmatch trainer.
+#
+# Values here override the built-in DEFAULTS. Anything passed on the command
+# line overrides this file:
+#     DEFAULTS  <  config.yaml  <  CLI flags
+#
+# Run with a different file via:  python run.py --config my_config.yaml
+# Disable the config file entirely via:  python run.py --config ""
+
+# --- Scenario / multiplayer ---
+scenario: cig
+n_players: 8
+n_contributors: 5
+league_prob: 0.6
+port: 5029
+eval_port: 5039
+episode_minutes: 4.0
+eval_episode_minutes: 5.0
+
+# --- PPO / optimization ---
+total_updates: 4000
+rollout_length: 128
+rollouts_per_update: 16
+queue_size: 64
+ppo_epochs: 4
+minibatch_rollouts: 4
+lr: 0.00025
+gamma: 0.99
+gae_lambda: 0.95
+clip: 0.1
+vf_coef: 0.5
+ent_coef: 0.005
+refresh_every: 200
+
+# --- Checkpointing / logging ---
+save_dir: ./doom_marl_runs/run01
+log_every: 5
+snapshot_every: 50
+checkpoint_every: 100
+max_snapshots: 20
+resume: null
+seed: 42
+
+# --- Reward shaping ---
+frag_reward: 1.0
+damage_reward: 0.01
+damage_taken_penalty: -0.005
+hit_reward: 0.02
+item_reward: 0.05
+health_reward: 0.001
+death_penalty: 0.5
+ammo_reward: 0.005
+living_bonus: 0.0005
+
+# --- Run control / evaluation ---
+skip_train: false
+skip_eval: false
+eval_episodes: 3
+wandb_run_name: null
+
+# --- Run mode ---
+# 'train'      : train the policy, then evaluate it
+# 'pvp'        : single all-vs-all match between checkpoints in agents_dir
+# 'tournament' : pairwise round-robin then a final all-vs-all match
+mode: train
+
+# --- PvP roster match (mode: pvp / tournament) ---
+# Drop *.pt checkpoints into agents_dir; each becomes one player.
+agents_dir: ./agents
+pvp_port: 5049
+pvp_episodes: 100
+
