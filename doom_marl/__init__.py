@@ -7,8 +7,9 @@ from .env import DeathmatchEnv
 from .learner import PPOLearner
 from .model import RecurrentActorCritic
 from .pvp import discover_agents, run_pvp
-from .train import bundle_results, evaluate, train
+from .train import evaluate, train
 from .workers import actor_worker, eval_worker
+from .action_space import multi_discrete_to_button_vector
 
 __all__ = [
     'build_argparser',
@@ -18,8 +19,8 @@ __all__ = [
     'RecurrentActorCritic',
     'PPOLearner',
     'train',
+    'multi_discrete_to_button_vector',
     'evaluate',
-    'bundle_results',
     'run_pvp',
     'discover_agents',
     'actor_worker',

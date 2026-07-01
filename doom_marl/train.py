@@ -57,17 +57,6 @@ def train(cfg, run=None):
     video_q = ctx.Queue(maxsize=64)
     stop_event = ctx.Event()
 
-    reward_kwargs = {
-        'frag_reward': cfg.frag_reward,
-        'damage_reward': cfg.damage_reward,
-        'damage_taken_penalty': cfg.damage_taken_penalty,
-        'hit_reward': cfg.hit_reward,
-        'item_reward': cfg.item_reward,
-        'health_reward': cfg.health_reward,
-        'death_penalty': cfg.death_penalty,
-        'ammo_reward': cfg.ammo_reward,
-        'living_bonus': cfg.living_bonus,
-    }
 
     video_proc = ctx.Process(target=video_writer_proc,
                              args=(video_q, stop_event, run, "train"), daemon=True)
@@ -91,8 +80,8 @@ def train(cfg, run=None):
             video_dir=str(video_dir), seed=cfg.seed,
             rollout_q=rollout_q, video_q=video_q, stop_event=stop_event,
             rollout_length=cfg.rollout_length, contribute=contribute,
-            league_prob=league_prob, refresh_every=cfg.refresh_every,
-            reward_kwargs=reward_kwargs, ready_event=rev, wandb_run=run
+            league_prob=league_prob, refresh_every=cfg.refresh_every, 
+            ready_event=rev, wandb_run=run
         )
         procs.append(p)
         role = 'CONTRIB' if contribute else f'LEAGUE(p={league_prob:.2f})'
@@ -256,20 +245,3 @@ def evaluate(cfg, model_path, run=None):
     #     video_proc.terminate()
     video_proc.join(timeout=30)
     print('========== EVALUATION COMPLETE ==========\n')
-
-
-def bundle_results(save_dir):
-    save_dir = Path(save_dir)
-    out_zip = save_dir / 'doom_marl_results.zip'
-    with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as z:
-        for mp4 in sorted((save_dir / 'eval_videos').glob('*.mp4')):
-            z.write(mp4, f'eval_videos/{mp4.name}')
-        for mp4 in sorted((save_dir / 'videos').glob('*.mp4')):
-            z.write(mp4, f'train_videos/{mp4.name}')
-        final = save_dir / 'checkpoint_final.pt'
-        if final.is_file():
-            z.write(final, 'checkpoint_final.pt')
-        latest = save_dir / 'policy_latest.pt'
-        if latest.is_file():
-            z.write(latest, 'policy_latest.pt')
-    return str(out_zip)

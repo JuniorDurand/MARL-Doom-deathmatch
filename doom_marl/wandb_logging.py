@@ -63,6 +63,7 @@ def _init_wandb(cfg):
         api_key = os.getenv("WANDB_API_KEY")
         if api_key:
             wandb.login(key=api_key)
+            print("Logged into W&B using WANDB_API_KEY from .env")
         else:
             print("WANDB_API_KEY not found in .env, trying default auth")
             return None

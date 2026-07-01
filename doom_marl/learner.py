@@ -78,7 +78,12 @@ class PPOLearner:
         device = self.device
 
         obs = torch.from_numpy(np.stack([r['obs'] for r in rollouts])).to(device)
-        actions = torch.from_numpy(np.stack([r['actions'] for r in rollouts])).to(device)
+        # actions: rollouts now store shape [T, num_groups] per rollout, so
+        # the stacked tensor is [B, T, num_groups] instead of [B, T].
+        actions = torch.from_numpy(np.stack([r['actions'] for r in rollouts])).to(device).long()
+        # old_logp / old_values are still scalars per timestep -- old_logp
+        # must already be the SUM across groups at collection time (i.e.
+        # whatever produced it used model.act(), not a single Categorical).
         old_logp = torch.from_numpy(np.stack([r['logprobs'] for r in rollouts])).to(device)
         adv = torch.from_numpy(np.stack([r['advantages'] for r in rollouts])).to(device)
         returns = torch.from_numpy(np.stack([r['returns'] for r in rollouts])).to(device)
@@ -97,7 +102,7 @@ class PPOLearner:
                 if idx.numel() == 0:
                     continue
                 mb_obs = obs[idx]
-                mb_act = actions[idx]
+                mb_act = actions[idx]          # [mb_B, T, num_groups]
                 mb_old_logp = old_logp[idx]
                 mb_adv = adv[idx]
                 mb_ret = returns[idx]
@@ -106,22 +111,34 @@ class PPOLearner:
                 mb_h = h_init[idx]
 
                 mb_B = idx.numel()
-                logits_seq = []
+                logits_seq = []   # each entry: list of per-group logits at time t
                 value_seq = []
                 h = mb_h
                 for t in range(T):
                     if t > 0:
                         mask = (1.0 - mb_dones[:, t - 1]).unsqueeze(-1)
                         h = h * mask
-                    logits, value, h = self.net(mb_obs[:, t], h)
-                    logits_seq.append(logits)
+                    logits_per_group, value, h = self.net(mb_obs[:, t], h)
+                    logits_seq.append(logits_per_group)
                     value_seq.append(value)
-                logits_all = torch.stack(logits_seq, dim=1)
-                values_all = torch.stack(value_seq, dim=1)
+                values_all = torch.stack(value_seq, dim=1)  # [mb_B, T]
 
-                dist = Categorical(logits=logits_all)
-                new_logp = dist.log_prob(mb_act)
-                entropy = dist.entropy().mean()
+                # Reorganize from time-major (list of per-timestep group lists)
+                # to group-major: one [mb_B, T, n_i] tensor per group. This is
+                # the only structurally new step versus the single-head version.
+                num_groups = len(logits_seq[0])
+                new_logp_total = torch.zeros(mb_B, T, device=device)
+                entropy_total = torch.zeros(mb_B, T, device=device)
+                for g in range(num_groups):
+                    logits_g = torch.stack(
+                        [logits_seq[t][g] for t in range(T)], dim=1
+                    )  # [mb_B, T, n_g]
+                    dist_g = Categorical(logits=logits_g)
+                    new_logp_total += dist_g.log_prob(mb_act[:, :, g])  # [mb_B, T]
+                    entropy_total += dist_g.entropy()                  # [mb_B, T]
+
+                new_logp = new_logp_total          # sum across groups, per the PPO ratio math
+                entropy = entropy_total.mean()      # mean across batch & time of the per-step summed entropy
 
                 ratio = torch.exp(new_logp - mb_old_logp)
                 surr1 = ratio * mb_adv

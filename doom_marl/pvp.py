@@ -92,12 +92,24 @@ def pvp_worker(rank, n_players, port, scenario, episode_minutes,
     if _try_load_state(net, model_path) is None:
         print(f'[pvp {rank}:{agent_name}] failed to load {model_path}', flush=True)
 
-    total_frags = 0.0
-    total_deaths = 0.0
-    total_reward = 0.0
-    best_frags = -1.0
+    best_frag = -np.inf
+
+    cumulative_data = {
+        'frags': 0.0,
+        'kills': 0.0,
+        'suicides': 0.0,
+        'deaths': 0.0,
+        'reward': 0.0,
+    }
     try:
         for ep in range(n_episodes):
+            episode_data = {
+                'frags': 0.0,
+                'kills': 0.0,
+                'suicides': 0.0,
+                'deaths': 0.0,
+                'reward': 0.0,
+            }
             env.start_recording()
             state = env.reset()
             h = net.init_hidden(1)
@@ -107,20 +119,30 @@ def pvp_worker(rank, n_players, port, scenario, episode_minutes,
                 with torch.no_grad():
                     obs_t = torch.from_numpy(np.asarray(state)).unsqueeze(0).float()
                     logits, _, h = net(obs_t, h)
-                    if random.random() < PVP_SAMPLE_PROB:
-                        action = int(Categorical(logits=logits).sample().item())
-                    else:
-                        action = int(logits.argmax(dim=1).item())
+                    action = int(logits.argmax(dim=1).item())
+
                 state, reward, done, info = env.step(action)
-                ep_reward += reward
-            frags = float(info.get('frags', 0.0))
-            deaths = float(info.get('deaths', 0.0))
-            total_frags += frags
-            total_deaths += deaths
-            total_reward += ep_reward
+
+                # These variables need to be kept per step
+                episode_data['reward'] += reward
+                episode_data['kills'] += float(info.get('kills', 0.0))
+                episode_data['suicides'] += float(info.get('suicides', 0.0))
+                episode_data['deaths'] += float(info.get('d_deaths', 0.0))
+                
+                # These are per episode and can be overwritten
+                episode_data['frags'] = float(info.get('frags', 0.0))
+                
+            cumulative_data['frags'] += episode_data['frags']
+            cumulative_data['deaths'] += episode_data['deaths']
+            cumulative_data['reward'] += episode_data['reward']
+            cumulative_data['kills'] += episode_data['kills']
+            cumulative_data['suicides'] += episode_data['suicides']
             frames = env.stop_recording()
-            if frames and frags > best_frags:
-                best_frags = frags
+
+            # If the agent has the current best frag count, save the video with a descriptive filename and log it to W&B. This allows us to easily review the best-performing episodes after the match.
+            frags = episode_data['frags']
+            if frames and frags > best_frag:
+                best_frag = frags
                 path = os.path.join(
                     video_dir,
                     f'pvp_{match_tag}_{rank:02d}_{agent_name}_ep{ep}_frags{int(frags)}.mp4')
@@ -130,7 +152,10 @@ def pvp_worker(rank, n_players, port, scenario, episode_minutes,
                     except queue.Full:
                         pass
             print(f'[pvp {rank}:{agent_name}] ep {ep} frags={frags:.0f} '
-                  f'deaths={deaths:.0f} reward={ep_reward:.2f}', flush=True)
+                  f'kills={episode_data["kills"]:.0f} '
+                  f'suicides={episode_data["suicides"]:.0f} '
+                  f'deaths={episode_data["deaths"]:.0f} '
+                  f'reward={episode_data["reward"]:.2f}', flush=True)
             time.sleep(0.2)
     except Exception as exc:
         print(f'[pvp {rank}:{agent_name}] stopped: {exc}', flush=True)
@@ -140,9 +165,11 @@ def pvp_worker(rank, n_players, port, scenario, episode_minutes,
                 result_q.put_nowait({
                     'rank': rank,
                     'agent': agent_name,
-                    'frags': total_frags,
-                    'deaths': total_deaths,
-                    'reward': total_reward,
+                    'frags': cumulative_data['frags'],
+                    'deaths': cumulative_data['deaths'],
+                    'reward': cumulative_data['reward'],
+                    'kills': cumulative_data['kills'],
+                    'suicides': cumulative_data['suicides'],
                     'episodes': n_episodes,
                 })
             except queue.Full:
@@ -163,7 +190,7 @@ def _print_scoreboard(results, title='PVP SCOREBOARD'):
           f'{"K/D":>6}  {"reward":>9}')
     for i, r in enumerate(ordered, 1):
         kd = r['frags'] / r['deaths'] if r['deaths'] > 0 else r['frags']
-        print(f'{i:>2}  {r["agent"]:<{width}}  {r["frags"]:>7.0f}  '
+        print(f'{i:>2}  {r["agent"]:<{width}} {r["kills"]:>7.0f} {r["suicides"]:>7.0f} {r["frags"]:>7.0f}  '
               f'{r["deaths"]:>7.0f}  {kd:>6.2f}  {r["reward"]:>9.2f}')
     print(f'{bar}\n')
 

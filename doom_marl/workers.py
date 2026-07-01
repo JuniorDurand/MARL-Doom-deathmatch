@@ -2,13 +2,12 @@ import os
 import queue
 import random
 import time
-
 import numpy as np
 import torch
 from torch.distributions import Categorical
-
 from .checkpoint import _pick_snapshot, _try_load_state
 from .config import (
+    GROUP_SIZES,
     EVAL_REC_FRAMES,
     EVAL_SCREEN_RES,
     FRAME_STACK,
@@ -21,11 +20,14 @@ from .model import RecurrentActorCritic
 from .wandb_logging import track_eval_episode, track_train_episode
 
 
+NUM_ACTION_GROUPS = len(GROUP_SIZES)
+
+
 def actor_worker(rank, n_players, port, scenario, episode_minutes,
-                 model_path, snapshot_dir, video_dir, seed,
-                 rollout_q, video_q, stop_event,
-                 rollout_length, contribute, league_prob, refresh_every,
-                 reward_kwargs, ready_event=None, wandb_run=None):
+                  model_path, snapshot_dir, video_dir, seed,
+                  rollout_q, video_q, stop_event,
+                  rollout_length, contribute, league_prob, refresh_every,
+                  ready_event=None, wandb_run=None):
     random.seed(seed + rank * 1000)
     np.random.seed(seed + rank * 1000)
     torch.manual_seed(seed + rank * 1000)
@@ -33,15 +35,14 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
 
     try:
         env = DeathmatchEnv(rank=rank, n_players=n_players, port=port,
-                            scenario=scenario, episode_minutes=episode_minutes,
-                            screen_res=TRAIN_SCREEN_RES, record=True,
-                            max_rec=MAX_REC_FRAMES, reward_kwargs=reward_kwargs)
+                             scenario=scenario, episode_minutes=episode_minutes,
+                             screen_res=TRAIN_SCREEN_RES, record=True,
+                             max_rec=MAX_REC_FRAMES)
     except Exception as exc:
         print(f'[agent {rank}] env init failed: {exc}', flush=True)
         if ready_event is not None:
             ready_event.set()
         return
-
     if ready_event is not None:
         ready_event.set()
 
@@ -60,7 +61,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                 mt = _try_load_state(net, model_path)
                 if mt is not None:
                     loaded_mtime = mt
-            return True
+                    return True
         except Exception:
             return False
 
@@ -72,7 +73,7 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
     chosen = None
 
     obs_buf = np.zeros((rollout_length, FRAME_STACK, *OBS_RES), dtype=np.uint8)
-    act_buf = np.zeros(rollout_length, dtype=np.int64)
+    act_buf = np.zeros((rollout_length, NUM_ACTION_GROUPS), dtype=np.int64)
     lp_buf = np.zeros(rollout_length, dtype=np.float32)
     rew_buf = np.zeros(rollout_length, dtype=np.float32)
     done_buf = np.zeros(rollout_length, dtype=np.float32)
@@ -88,19 +89,19 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
 
             with torch.no_grad():
                 obs_t = torch.from_numpy(np.asarray(state)).unsqueeze(0).float()
-                logits, value, h_new = net(obs_t, h)
-                dist = Categorical(logits=logits)
-                action_t = dist.sample()
-                logp_t = dist.log_prob(action_t)
-                action = int(action_t.item())
+                # CHANGED: replaced manual Categorical(logits=logits) with
+                # model.act(), which handles sampling + summed log_prob
+                # across all action groups internally.
+                action_t, logp_t, value_t, h_new = net.act(obs_t, h)
+                action_np = action_t.squeeze(0).cpu().numpy()  # shape (NUM_ACTION_GROUPS,)
                 logp = float(logp_t.item())
-                v = float(value.item())
+                v = float(value_t.item())
 
-            next_state, reward, done, info = env.step(action)
+            next_state, reward, done, info = env.step(action_np)
 
             if contribute and not using_league:
                 obs_buf[rollout_step] = state
-                act_buf[rollout_step] = action
+                act_buf[rollout_step] = action_np
                 lp_buf[rollout_step] = logp
                 rew_buf[rollout_step] = reward
                 done_buf[rollout_step] = float(done)
@@ -136,7 +137,6 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                 h = net.init_hidden(1)
             else:
                 h = h_new
-
             state = next_state
             step += 1
             ep_reward += reward
@@ -145,7 +145,6 @@ def actor_worker(rank, n_players, port, scenario, episode_minutes,
                 ep_count += 1
                 frags = info.get('frags', 0.0)
                 frames = env.stop_recording()
-
                 chosen_id = -1 if chosen is None else int(chosen.split("_")[-1].split(".")[0])
                 ep_info = {
                     "reward": ep_reward,
@@ -197,15 +196,15 @@ def eval_worker(rank, n_players, port, scenario, episode_minutes,
 
     try:
         env = DeathmatchEnv(rank=rank, n_players=n_players, port=port,
-                            scenario=scenario, episode_minutes=episode_minutes,
-                            screen_res=EVAL_SCREEN_RES, record=True,
-                            max_rec=EVAL_REC_FRAMES, reward_kwargs=None)
+                             scenario=scenario, episode_minutes=episode_minutes,
+                             screen_res=EVAL_SCREEN_RES, record=True,
+                             max_rec=EVAL_REC_FRAMES)
     except Exception as exc:
         print(f'[eval {rank}] env init failed: {exc}', flush=True)
         if ready_event is not None:
             ready_event.set()
         return
-
+    
     if ready_event is not None:
         ready_event.set()
 
@@ -223,12 +222,13 @@ def eval_worker(rank, n_players, port, scenario, episode_minutes,
             while not done and not stop_event.is_set():
                 with torch.no_grad():
                     obs_t = torch.from_numpy(np.asarray(state)).unsqueeze(0).float()
-                    logits, _, h = net(obs_t, h)
-                    if random.random() < 0.04:
-                        action = int(Categorical(logits=logits).sample().item())
-                    else:
-                        action = int(logits.argmax(dim=1).item())
-                state, reward, done, info = env.step(action)
+                    # deterministic=True -> argmax per group; 
+                    # deterministic=False -> sample per group.
+                    explore = random.random() < 0.04
+                    action_t, _, _, h = net.act(obs_t, h, deterministic=not explore)
+                    action_np = action_t.squeeze(0).cpu().numpy()
+
+                state, reward, done, info = env.step(action_np)
                 ep_reward += reward
             frags = float(info.get('frags', 0.0))
             frames = env.stop_recording()
